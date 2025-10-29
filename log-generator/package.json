@@ -1,0 +1,9 @@
+{
+  "name": "log-generator",
+  "version": "1.0.0",
+  "description": "Generate test logs for anomaly detection",
+  "main": "generate-logs.js",
+  "scripts": {
+    "start": "node generate-logs.js"
+  }
+}

@@ -1,0 +1,145 @@
+version: '3.8'
+
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: log-anomaly-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    networks:
+      - log-anomaly-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    command: redis-server --appendonly yes
+
+  fluentd:
+    build:
+      context: ./fluentd
+      dockerfile: Dockerfile
+    container_name: log-anomaly-fluentd
+    volumes:
+      - ./fluentd/conf:/fluentd/etc
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+    networks:
+      - log-anomaly-network
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      - FLUENTD_CONF=fluent.conf
+
+  ai-worker:
+    build:
+      context: ./ai-worker
+      dockerfile: Dockerfile
+    container_name: log-anomaly-ai-worker
+    networks:
+      - log-anomaly-network
+    depends_on:
+      redis:
+        condition: service_healthy
+      fluentd:
+        condition: service_started
+    environment:
+      - HUGGING_FACE_API_KEY=${HUGGING_FACE_API_KEY}
+      - REDIS_HOST=${REDIS_HOST}
+      - REDIS_PORT=${REDIS_PORT}
+      - AI_WORKER_CONSUMER_GROUP=${AI_WORKER_CONSUMER_GROUP}
+      - AI_WORKER_CONSUMER_NAME=${AI_WORKER_CONSUMER_NAME}
+      - LOG_STREAM_NAME=${LOG_STREAM_NAME}
+      - ALERT_CHANNEL=${ALERT_CHANNEL}
+      - NODE_ENV=${NODE_ENV}
+    restart: unless-stopped
+    logging:
+      driver: fluentd
+      options:
+        fluentd-address: localhost:24224
+        tag: docker.ai-worker
+
+  trpc-api:
+    build:
+      context: ./trpc-api
+      dockerfile: Dockerfile
+    container_name: log-anomaly-trpc-api
+    networks:
+      - log-anomaly-network
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      - REDIS_HOST=${REDIS_HOST}
+      - REDIS_PORT=${REDIS_PORT}
+      - TRPC_API_PORT=${TRPC_API_PORT}
+      - ALERT_CHANNEL=${ALERT_CHANNEL}
+      - NODE_ENV=${NODE_ENV}
+    restart: unless-stopped
+    logging:
+      driver: fluentd
+      options:
+        fluentd-address: localhost:24224
+        tag: docker.trpc-api
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: log-anomaly-frontend
+    networks:
+      - log-anomaly-network
+    depends_on:
+      - trpc-api
+    environment:
+      - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL}
+    restart: unless-stopped
+    logging:
+      driver: fluentd
+      options:
+        fluentd-address: localhost:24224
+        tag: docker.frontend
+
+  nginx:
+    image: nginx:alpine
+    container_name: log-anomaly-nginx
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    networks:
+      - log-anomaly-network
+    depends_on:
+      - trpc-api
+      - frontend
+    restart: unless-stopped
+    logging:
+      driver: fluentd
+      options:
+        fluentd-address: localhost:24224
+        tag: docker.nginx
+
+  log-generator:
+    build:
+      context: ./log-generator
+      dockerfile: Dockerfile
+    container_name: log-anomaly-generator
+    networks:
+      - log-anomaly-network
+    depends_on:
+      - fluentd
+    restart: unless-stopped
+    logging:
+      driver: fluentd
+      options:
+        fluentd-address: localhost:24224
+        tag: docker.log-generator
+
+networks:
+  log-anomaly-network:
+    driver: bridge
+
+volumes:
+  redis-data:
